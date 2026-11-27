@@ -124,6 +124,8 @@ const scan = { active: false, done: 0, total: 0, diag: "", directOk: null as boo
 async function refresh() {
   try {
     snap = await invoke<Snapshot>("get_snapshot");
+    // A scan the app started by itself (first run) before we were listening.
+    if (snap.probing && !scan.active) Object.assign(scan, { active: true, total: strategies.length });
     render();
   } catch (e) {
     toast(String(e), "error");
@@ -142,8 +144,11 @@ function render() {
 
 function renderStatus() {
   const s = snap!;
-  const state = connecting ? "connecting" : !s.running ? "off" : s.health.ok === null ? "checking" : s.health.ok ? "on" : "warn";
-  document.body.dataset.state = state;
+  const state =
+    connecting ? "connecting"
+    : !s.running ? (scan.active ? "scanning" : "off")
+    : s.health.ok === null ? "checking" : s.health.ok ? "on" : "warn";
+  document.body.dataset.state = state === "scanning" ? "connecting" : state;
   const onSub =
     s.discord_state === "direct" ? "Hat açık ama Discord korumasız çalışıyor — yeniden başlat."
     : s.discord_state === "proxied" ? `Discord korumalı çalışıyor · ${s.strategy.name}`
@@ -151,6 +156,11 @@ function renderStatus() {
   const [title, sub, tb] = {
     off: ["Bağlantı kapalı", "Başlatmak için güç düğmesine bas.", "Kapalı"],
     connecting: ["Bağlanıyor…", "Yerel proxy hazırlanıyor.", "Bağlanıyor"],
+    scanning: [
+      "Yöntem aranıyor…",
+      `${s.config.first_run ? "İlk kurulum · " : ""}${scan.done}/${scan.total || strategies.length} yöntem denendi · ~20 sn, sonra otomatik bağlanır`,
+      "Taranıyor",
+    ],
     checking: ["Kontrol ediliyor…", "Discord sunucularına erişim test ediliyor.", "Kontrol"],
     on: ["Hat açık", onSub, "Açık"],
     warn: ["Erişim sorunu", s.health.detail || "Discord'a ulaşılamıyor", "Sorun var"],
@@ -160,7 +170,8 @@ function renderStatus() {
   $("#tb-text").textContent = tb;
   $("#strategy-chip").textContent = s.strategy.name;
   $("#ver").textContent = `v${s.version}`;
-  $("#onboard").classList.toggle("hidden", !s.config.first_run || scan.active);
+  // Only after a first-run scan came back empty (it retries by itself).
+  $("#onboard").classList.toggle("hidden", !s.config.first_run || scan.active || !s.config.last_probe_at);
 
   const d = $<HTMLButtonElement>("#btn-discord");
   d.disabled = !s.discord || launching || s.discord_state === "proxied";
@@ -173,7 +184,7 @@ function renderStatus() {
   document.querySelectorAll<HTMLButtonElement>('[data-action="scan"]').forEach((b) => {
     b.disabled = scan.active;
     const label = b.querySelector("span");
-    if (label) label.textContent = scan.active ? "Taranıyor…" : b.closest(".banner") ? "Taramayı başlat" : "Otomatik tara";
+    if (label) label.textContent = scan.active ? "Taranıyor…" : b.closest(".banner") ? "Şimdi tara" : "Otomatik tara";
   });
 }
 
@@ -618,7 +629,14 @@ async function main() {
       scan.diag = p.direct_ok ? "Engel tespit edilmedi" : `Engel tespit edildi (${p.detail.replace("Doğrudan erişim başarısız: ", "")})`;
     } else if (p.phase === "testing") scan.live[p.id] = "testing";
     else if (p.phase === "result") { scan.live[p.result.id] = p.result; scan.done++; }
+    else if (p.phase === "done") {
+      scan.active = false;
+      scan.live = {};
+      refresh();
+      return;
+    }
     renderStrategies();
+    if (snap) renderStatus();
   });
 
   [strategies, logs] = await Promise.all([invoke<Strategy[]>("list_strategies"), invoke<LogLine[]>("get_logs")]);

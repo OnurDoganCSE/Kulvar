@@ -406,7 +406,12 @@ async fn set_strategy(app: AppState<'_>, handle: AppHandle, id: String) -> Resul
 
 #[tauri::command]
 async fn run_probe(app: AppState<'_>, handle: AppHandle) -> Result<Vec<ProbeResult>, String> {
-    let a = app.inner().clone();
+    do_probe(app.inner(), &handle).await
+}
+
+/// Runs the full strategy scan, stores the ranking and applies the best one.
+async fn do_probe(a: &Arc<App>, handle: &AppHandle) -> Result<Vec<ProbeResult>, String> {
+    let a = a.clone();
     if a.probing.swap(true, Ordering::SeqCst) {
         return Err("Tarama zaten sürüyor".into());
     }
@@ -422,9 +427,9 @@ async fn run_probe(app: AppState<'_>, handle: AppHandle) -> Result<Vec<ProbeResu
         c.last_probe = results.clone();
         c.last_probe_at = Some(now_ms());
         c.probe_schema = probe::SCHEMA;
-        c.first_run = false;
         if let Some(best) = ranked.first() {
             c.strategy_id = best.clone();
+            c.first_run = false;
         }
         c.ranked = ranked.clone();
     }
@@ -432,13 +437,13 @@ async fn run_probe(app: AppState<'_>, handle: AppHandle) -> Result<Vec<ProbeResu
     match ranked.first() {
         Some(best) => {
             let ok = results.iter().filter(|r| r.ok).count();
-            a.shared.log.ok(format!("Tarama bitti: {ok}/{} strateji çalışıyor · seçilen: {}", results.len(), desync::by_id(best).name));
+            a.shared.log.ok(format!("Tarama bitti: {ok}/{} yöntem çalışıyor · seçilen: {}", results.len(), desync::by_id(best).name));
             a.apply_strategy().await;
             if a.running.load(Ordering::Relaxed) {
-                spawn_health(&a, &handle);
+                spawn_health(&a, handle);
             }
         }
-        None => a.shared.log.error("Tarama bitti: hiçbir strateji Discord'a ulaşamadı"),
+        None => a.shared.log.error("Tarama bitti: hiçbir yöntem Discord'a ulaşamadı"),
     }
     Ok(results)
 }
@@ -577,6 +582,52 @@ fn migrate_old_config(new: &std::path::Path) {
     }
 }
 
+/// First run (or no working method on record): find the best method before
+/// anything else, retrying with backoff (e.g. no internet yet) until one works.
+/// Then connect and get Discord onto the line.
+async fn startup(st: Arc<App>, handle: AppHandle, cfg: Config) {
+    let first = cfg.first_run || cfg.ranked.is_empty();
+    if first {
+        // Give the window a moment to subscribe to scan progress.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        st.shared.log.info("İlk kurulum: hattın için en iyi yöntem otomatik aranıyor…");
+        let mut wait = 15;
+        loop {
+            let found = do_probe(&st, &handle).await.is_ok() && !st.cfg.lock().unwrap().ranked.is_empty();
+            let _ = handle.emit("state-changed", ());
+            if found {
+                break;
+            }
+            st.shared.log.warn(format!("Çalışan yöntem bulunamadı — internet bağlantını kontrol et; {wait} sn sonra yeniden denenecek"));
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            wait = (wait * 2).min(300);
+        }
+    }
+    if !(cfg.auto_connect || first) {
+        return;
+    }
+    match st.connect().await {
+        Ok(port) => {
+            spawn_health(&st, &handle);
+            let info = discord::find();
+            let state = info.as_ref().map_or(discord::RunState::Closed, |d| discord::state(&d.exe_name, Some(port)));
+            if state == discord::RunState::Direct {
+                // Opened before Kulvar (or before the scan finished): it can't connect as is.
+                st.shared.log.info("Discord korumasız açık — korumalı kullanmak için yeniden başlatılmalı");
+                show_main(&handle);
+                let _ = handle.emit("ask-restart-discord", ());
+            } else if cfg.launch_discord_on_connect || (first && info.is_some() && state == discord::RunState::Closed) {
+                match do_launch(&st, false).await {
+                    Ok(_) => spawn_health(&st, &handle),
+                    Err(e) => st.shared.log.error(e),
+                }
+            }
+        }
+        Err(e) => st.shared.log.error(format!("{e:#}")),
+    }
+    let _ = handle.emit("state-changed", ());
+}
+
 /// Discord started from its own shortcut, its autostart entry or its
 /// self-update relaunch comes up without our proxy flag and can't connect.
 /// When a Discord that wasn't there before shows up unprotected while the line
@@ -691,22 +742,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let st = state.clone();
             tauri::async_runtime::spawn(async move {
-                if cfg.auto_connect && !cfg.first_run {
-                    match st.connect().await {
-                        Ok(_) => {
-                            spawn_health(&st, &handle);
-                            if cfg.launch_discord_on_connect {
-                                match do_launch(&st, false).await {
-                                    Ok("needs_restart") => st.shared.log.info("Discord korumasız açık — korumalı kullanmak için Discord'u yeniden başlat"),
-                                    Ok(_) => {}
-                                    Err(e) => st.shared.log.error(e),
-                                }
-                            }
-                        }
-                        Err(e) => st.shared.log.error(format!("{e:#}")),
-                    }
-                    let _ = handle.emit("state-changed", ());
-                }
+                tauri::async_runtime::spawn(startup(st.clone(), handle.clone(), cfg.clone()));
                 spawn_guard(st.clone(), handle.clone());
                 spawn_update_check(st.clone(), handle.clone());
                 let mut tick: u64 = 0;
