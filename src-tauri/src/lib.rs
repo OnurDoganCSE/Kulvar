@@ -1,0 +1,693 @@
+mod config;
+mod discord;
+#[doc(hidden)]
+pub mod engine;
+mod log;
+mod probe;
+mod win;
+
+/// Process / registry identifier and display name.
+pub const APP_ID: &str = "kulvar";
+pub const APP_NAME: &str = "Kulvar";
+
+#[doc(hidden)]
+pub use probe::cli as probe_cli;
+
+#[doc(hidden)]
+pub fn log_null() -> log::Log {
+    log::Log::null()
+}
+
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+
+use serde::Serialize;
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, State, WindowEvent,
+};
+
+use config::{Config, Settings};
+use engine::{
+    desync::{self, Strategy},
+    dns::Resolver,
+    ProxyHandle, Shared, Stats, StatsSnapshot,
+};
+use log::{now_ms, Log, LogLine};
+use probe::ProbeResult;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Serialize, Clone, Default)]
+struct Health {
+    ok: Option<bool>,
+    latency_ms: Option<u64>,
+    checked_at: Option<u64>,
+    detail: String,
+}
+
+pub struct App {
+    cfg: Mutex<Config>,
+    cfg_path: PathBuf,
+    proxy: tokio::sync::Mutex<Option<ProxyHandle>>,
+    running: AtomicBool,
+    shared: Shared,
+    probing: AtomicBool,
+    health: Mutex<Health>,
+    fails: AtomicU32,
+}
+
+#[derive(Serialize)]
+struct Snapshot {
+    running: bool,
+    port: Option<u16>,
+    strategy: Strategy,
+    stats: StatsSnapshot,
+    health: Health,
+    config: Config,
+    discord: Option<discord::DiscordInfo>,
+    discord_state: discord::RunState,
+    probing: bool,
+    probe_tests: u32,
+    doh: &'static str,
+    version: &'static str,
+}
+
+#[derive(Serialize, Clone)]
+struct Tick {
+    running: bool,
+    stats: StatsSnapshot,
+}
+
+type AppState<'a> = State<'a, Arc<App>>;
+
+impl App {
+    fn save(&self) {
+        let c = self.cfg.lock().unwrap().clone();
+        if let Err(e) = config::save(&self.cfg_path, &c) {
+            self.shared.log.error(format!("Ayarlar kaydedilemedi: {e:#}"));
+        }
+    }
+
+    fn strategy(&self) -> Strategy {
+        desync::by_id(&self.cfg.lock().unwrap().strategy_id)
+    }
+
+    async fn port(&self) -> Option<u16> {
+        self.proxy.lock().await.as_ref().map(|h| h.port)
+    }
+
+    async fn connect(&self) -> anyhow::Result<u16> {
+        let mut g = self.proxy.lock().await;
+        if let Some(h) = g.as_ref() {
+            return Ok(h.port);
+        }
+        let port = self.cfg.lock().unwrap().port;
+        let strat = self.strategy();
+        let h = match engine::start(port, strat.clone(), self.shared.clone()).await {
+            Ok(h) => h,
+            Err(e) => {
+                self.shared.log.warn(format!("{e:#} — boş bir port kullanılıyor"));
+                engine::start(0, strat.clone(), self.shared.clone()).await?
+            }
+        };
+        let p = h.port;
+        *g = Some(h);
+        self.running.store(true, Ordering::Relaxed);
+        self.fails.store(0, Ordering::Relaxed);
+        self.shared.log.ok(format!("Yerel proxy hazır · 127.0.0.1:{p} · {}", strat.name));
+        Ok(p)
+    }
+
+    async fn disconnect(&self) {
+        if let Some(h) = self.proxy.lock().await.take() {
+            h.shutdown().await;
+            self.shared.log.info("Koruma kapatıldı");
+        }
+        self.running.store(false, Ordering::Relaxed);
+        *self.health.lock().unwrap() = Health::default();
+    }
+
+    /// Applies the configured strategy to the running proxy without dropping
+    /// open connections (voice, gateway). New connections use it immediately.
+    async fn apply_strategy(&self) {
+        if let Some(h) = self.proxy.lock().await.as_ref() {
+            h.set_strategy(self.strategy());
+        }
+    }
+
+    /// Full restart; only needed when the port changes. Drops open connections.
+    async fn restart_if_running(&self) -> anyhow::Result<()> {
+        let old = self.proxy.lock().await.take();
+        if let Some(h) = old {
+            h.shutdown().await;
+            self.running.store(false, Ordering::Relaxed);
+            self.connect().await?;
+        }
+        Ok(())
+    }
+
+    async fn snapshot(&self) -> Snapshot {
+        let port = self.port().await;
+        let discord = discord::find();
+        let discord_state = discord.as_ref().map_or(discord::RunState::Closed, |d| discord::state(&d.exe_name, port));
+        Snapshot {
+            running: port.is_some(),
+            port,
+            strategy: self.strategy(),
+            stats: self.shared.stats.snapshot(),
+            health: self.health.lock().unwrap().clone(),
+            config: self.cfg.lock().unwrap().clone(),
+            discord,
+            discord_state,
+            probing: self.probing.load(Ordering::Relaxed),
+            probe_tests: probe::TESTS,
+            doh: self.shared.resolver.provider_name(),
+            version: VERSION,
+        }
+    }
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+async fn health_check(app: Arc<App>, handle: AppHandle) {
+    let Some(port) = app.port().await else { return };
+    let r = probe::health(port).await;
+    if !app.running.load(Ordering::Relaxed) {
+        return;
+    }
+    let h = {
+        let mut h = app.health.lock().unwrap();
+        match &r {
+            Ok(ms) => *h = Health { ok: Some(true), latency_ms: Some(*ms), checked_at: Some(now_ms()), detail: String::new() },
+            Err(e) => *h = Health { ok: Some(false), latency_ms: None, checked_at: Some(now_ms()), detail: e.to_string() },
+        }
+        h.clone()
+    };
+    let _ = handle.emit("health", &h);
+    match r {
+        Ok(_) => app.fails.store(0, Ordering::Relaxed),
+        Err(e) => {
+            let n = app.fails.fetch_add(1, Ordering::Relaxed) + 1;
+            app.shared.log.warn(format!("Discord erişim kontrolü başarısız ({n}/3): {e}"));
+            if n >= 3 {
+                app.fails.store(0, Ordering::Relaxed);
+                fallback(&app, &handle).await;
+            }
+        }
+    }
+}
+
+/// Switches to the next strategy from the last scan's ranking.
+async fn fallback(app: &Arc<App>, handle: &AppHandle) {
+    let next = {
+        let c = app.cfg.lock().unwrap();
+        if !c.auto_fallback || c.ranked.len() < 2 {
+            None
+        } else {
+            let pos = c.ranked.iter().position(|id| *id == c.strategy_id);
+            let idx = pos.map_or(0, |p| (p + 1) % c.ranked.len());
+            Some(c.ranked[idx].clone()).filter(|id| *id != c.strategy_id)
+        }
+    };
+    let Some(id) = next else {
+        app.shared.log.warn("Çalışan yedek strateji yok — Strateji sayfasından yeniden tara");
+        return;
+    };
+    app.cfg.lock().unwrap().strategy_id = id.clone();
+    app.save();
+    app.shared.log.warn(format!("Yedek stratejiye geçiliyor: {} (açık bağlantılar korunuyor)", desync::by_id(&id).name));
+    app.apply_strategy().await;
+    let _ = handle.emit("state-changed", ());
+}
+
+fn spawn_health(app: &Arc<App>, handle: &AppHandle) {
+    let (a, h) = (app.clone(), handle.clone());
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        health_check(a, h).await;
+    });
+}
+
+async fn do_launch(app: &Arc<App>, force: bool) -> Result<&'static str, String> {
+    let info = discord::find().ok_or("Discord kurulumu bulunamadı (%LOCALAPPDATA%\\Discord)")?;
+    let port = app.connect().await.map_err(err)?;
+    let exe_name = info.exe_name.clone();
+    let state = tokio::task::spawn_blocking({
+        let n = exe_name.clone();
+        move || discord::state(&n, Some(port))
+    })
+    .await
+    .unwrap_or(discord::RunState::Closed);
+    if state == discord::RunState::Proxied {
+        app.shared.log.info("Discord zaten korumalı olarak açık");
+        return Ok("already");
+    }
+    if state == discord::RunState::Direct {
+        if !force {
+            return Ok("needs_restart");
+        }
+        app.shared.log.info(format!("{exe_name} kapatılıyor…"));
+        let n = exe_name.clone();
+        tokio::task::spawn_blocking(move || {
+            discord::kill(&n);
+            for _ in 0..30 {
+                if !discord::is_running(&n) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        })
+        .await
+        .map_err(err)?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    if app.cfg.lock().unwrap().discord_fail_open {
+        match discord::ensure_fail_open(&info) {
+            Ok(true) => app.shared.log.info(format!(
+                "Discord ayarı: güncelleme kontrolü {} sn içinde bitmezse kurulu sürüm açılacak",
+                discord::DEADLINE_MS / 1000
+            )),
+            Ok(false) => {}
+            Err(e) => app.shared.log.warn(format!("Discord ayarı yazılamadı: {e:#}")),
+        }
+    } else if let Ok(true) = discord::remove_fail_open(&info) {
+        app.shared.log.info("Discord ayarındaki güncelleme süre sınırı kaldırıldı");
+    }
+    discord::launch(&info, port).map_err(err)?;
+    app.shared.log.ok(format!("{} başlatıldı (v{}) · proxy 127.0.0.1:{port}", info.flavor, info.version));
+    Ok("started")
+}
+
+// ───────────────────────── commands ─────────────────────────
+
+#[tauri::command]
+async fn get_snapshot(app: AppState<'_>) -> Result<Snapshot, String> {
+    Ok(app.snapshot().await)
+}
+
+#[tauri::command]
+fn list_strategies() -> Vec<Strategy> {
+    desync::presets()
+}
+
+#[tauri::command]
+fn get_logs(app: AppState<'_>) -> Vec<LogLine> {
+    app.shared.log.recent()
+}
+
+#[tauri::command]
+async fn connect(app: AppState<'_>, handle: AppHandle) -> Result<Snapshot, String> {
+    let a = app.inner().clone();
+    a.connect().await.map_err(err)?;
+    spawn_health(&a, &handle);
+    Ok(a.snapshot().await)
+}
+
+#[tauri::command]
+async fn disconnect(app: AppState<'_>) -> Result<Snapshot, String> {
+    app.disconnect().await;
+    Ok(app.snapshot().await)
+}
+
+#[tauri::command]
+async fn set_strategy(app: AppState<'_>, handle: AppHandle, id: String) -> Result<Snapshot, String> {
+    if !desync::exists(&id) {
+        return Err(format!("bilinmeyen strateji: {id}"));
+    }
+    let a = app.inner().clone();
+    a.cfg.lock().unwrap().strategy_id = id.clone();
+    a.save();
+    a.shared.log.info(format!("Strateji seçildi: {}", desync::by_id(&id).name));
+    a.apply_strategy().await;
+    if a.running.load(Ordering::Relaxed) {
+        spawn_health(&a, &handle);
+    }
+    Ok(a.snapshot().await)
+}
+
+#[tauri::command]
+async fn run_probe(app: AppState<'_>, handle: AppHandle) -> Result<Vec<ProbeResult>, String> {
+    let a = app.inner().clone();
+    if a.probing.swap(true, Ordering::SeqCst) {
+        return Err("Tarama zaten sürüyor".into());
+    }
+    a.shared.log.info("Otomatik tarama başladı…");
+    let h = handle.clone();
+    let (results, ranked) = probe::run(a.shared.resolver.clone(), move |ev| {
+        let _ = h.emit("probe", ev);
+    })
+    .await;
+    a.probing.store(false, Ordering::SeqCst);
+    {
+        let mut c = a.cfg.lock().unwrap();
+        c.last_probe = results.clone();
+        c.last_probe_at = Some(now_ms());
+        c.probe_schema = probe::SCHEMA;
+        c.first_run = false;
+        if let Some(best) = ranked.first() {
+            c.strategy_id = best.clone();
+        }
+        c.ranked = ranked.clone();
+    }
+    a.save();
+    match ranked.first() {
+        Some(best) => {
+            let ok = results.iter().filter(|r| r.ok).count();
+            a.shared.log.ok(format!("Tarama bitti: {ok}/{} strateji çalışıyor · seçilen: {}", results.len(), desync::by_id(best).name));
+            a.apply_strategy().await;
+            if a.running.load(Ordering::Relaxed) {
+                spawn_health(&a, &handle);
+            }
+        }
+        None => a.shared.log.error("Tarama bitti: hiçbir strateji Discord'a ulaşamadı"),
+    }
+    Ok(results)
+}
+
+#[tauri::command]
+async fn launch_discord(app: AppState<'_>, handle: AppHandle, force: bool) -> Result<&'static str, String> {
+    let a = app.inner().clone();
+    let r = do_launch(&a, force).await;
+    if let Err(e) = &r {
+        a.shared.log.error(e.clone());
+    }
+    spawn_health(&a, &handle);
+    r
+}
+
+#[tauri::command]
+async fn save_settings(app: AppState<'_>, settings: Settings) -> Result<Snapshot, String> {
+    let a = app.inner().clone();
+    if settings.port != 0 && settings.port < 1024 {
+        return Err("Port 1024 ile 65535 arasında olmalı".into());
+    }
+    let (port_changed, autostart_changed, fail_open_off) = {
+        let mut c = a.cfg.lock().unwrap();
+        let pc = c.port != settings.port;
+        let ac = c.start_with_windows != settings.start_with_windows;
+        c.port = settings.port;
+        c.auto_connect = settings.auto_connect;
+        c.launch_discord_on_connect = settings.launch_discord_on_connect;
+        c.start_with_windows = settings.start_with_windows;
+        c.start_minimized = settings.start_minimized;
+        c.auto_fallback = settings.auto_fallback;
+        let fo_off = c.discord_fail_open && !settings.discord_fail_open;
+        c.discord_fail_open = settings.discord_fail_open;
+        c.guard_discord = settings.guard_discord;
+        (pc, ac, fo_off)
+    };
+    // While Discord runs it may rewrite settings.json on exit; then the key is
+    // removed on the next launch instead (see do_launch).
+    if fail_open_off {
+        if let Some(info) = discord::find().filter(|d| !discord::is_running(&d.exe_name)) {
+            match discord::remove_fail_open(&info) {
+                Ok(true) => a.shared.log.info("Discord ayarındaki güncelleme süre sınırı kaldırıldı"),
+                Ok(false) => {}
+                Err(e) => a.shared.log.warn(format!("Discord ayarı güncellenemedi: {e:#}")),
+            }
+        }
+    }
+    if autostart_changed {
+        if let Err(e) = config::set_autostart(settings.start_with_windows) {
+            a.cfg.lock().unwrap().start_with_windows = !settings.start_with_windows;
+            a.shared.log.error(format!("{e:#}"));
+        }
+    }
+    a.save();
+    if port_changed {
+        a.shared.log.info("Port değişti — Discord'u yeniden başlatman gerekiyor");
+        a.restart_if_running().await.map_err(err)?;
+    }
+    Ok(a.snapshot().await)
+}
+
+#[tauri::command]
+fn quit_app(handle: AppHandle) {
+    handle.exit(0);
+}
+
+// ───────────────────────── setup ─────────────────────────
+
+fn build_tray(app: &tauri::App, state: Arc<App>) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Kulvar'ı göster", true, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", "Bağlan / Bağlantıyı kes", true, None::<&str>)?;
+    let launch = MenuItem::with_id(app, "discord", "Discord'u başlat", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "Çıkış", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &toggle, &launch, &sep, &quit])?;
+
+    TrayIconBuilder::with_id("main")
+        .icon(tray_icon(TrayState::Off))
+        .tooltip(APP_NAME)
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(move |app, ev| {
+            let state = state.clone();
+            let handle = app.clone();
+            match ev.id.as_ref() {
+                "show" => show_main(app),
+                "quit" => app.exit(0),
+                "toggle" => {
+                    tauri::async_runtime::spawn(async move {
+                        if state.running.load(Ordering::Relaxed) {
+                            state.disconnect().await;
+                        } else if let Err(e) = state.connect().await {
+                            state.shared.log.error(format!("{e:#}"));
+                        } else {
+                            spawn_health(&state, &handle);
+                        }
+                        let _ = handle.emit("state-changed", ());
+                    });
+                }
+                "discord" => {
+                    tauri::async_runtime::spawn(async move {
+                        match do_launch(&state, false).await {
+                            Ok("needs_restart") => {
+                                show_main(&handle);
+                                let _ = handle.emit("ask-restart-discord", ());
+                            }
+                            Ok(_) => spawn_health(&state, &handle),
+                            Err(e) => state.shared.log.error(e),
+                        }
+                        let _ = handle.emit("state-changed", ());
+                    });
+                }
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(|tray, ev| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                show_main(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+/// Builds before the rename stored settings under the old identifier.
+fn migrate_old_config(new: &std::path::Path) {
+    if new.exists() {
+        return;
+    }
+    let Some(old) = new.parent().and_then(|d| d.parent()).map(|p| p.join("com.discordns.app").join("config.json")) else { return };
+    if old.exists() {
+        if let Some(dir) = new.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::copy(&old, new);
+    }
+}
+
+/// Discord started from its own shortcut, its autostart entry or its
+/// self-update relaunch comes up without our proxy flag and can't connect.
+/// When a Discord that wasn't there before shows up unprotected while the line
+/// is open, restart it through the proxy. A Discord that was already running
+/// when the line opened is left to the user (UI offers a restart) — except at
+/// app start, where the initial `Closed` makes a racing autostart count as new.
+fn spawn_guard(app: Arc<App>, handle: AppHandle) {
+    use discord::RunState;
+    tauri::async_runtime::spawn(async move {
+        let mut prev = RunState::Closed;
+        let mut recent: Vec<std::time::Instant> = Vec::new();
+        loop {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let port = app.port().await;
+            let now = tokio::task::spawn_blocking(move || discord::find().map(|d| discord::state(&d.exe_name, port)))
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(RunState::Closed);
+            let guard = app.cfg.lock().unwrap().guard_discord;
+            if prev == RunState::Closed && now == RunState::Direct && port.is_some() && guard {
+                recent.retain(|t| t.elapsed() < Duration::from_secs(300));
+                if recent.len() >= 3 {
+                    app.shared.log.warn("Discord korumasız açılmaya devam ediyor — otomatik yeniden başlatma 5 dk durduruldu");
+                } else {
+                    recent.push(std::time::Instant::now());
+                    app.shared.log.warn("Discord korumasız açıldı (kısayol veya kendi güncellemesi) — korumalı yeniden başlatılıyor");
+                    // Let a just-started Discord settle so the kill is clean.
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    match do_launch(&app, true).await {
+                        Ok(_) => spawn_health(&app, &handle),
+                        Err(e) => app.shared.log.error(e),
+                    }
+                    let _ = handle.emit("state-changed", ());
+                    prev = RunState::Proxied;
+                    continue;
+                }
+            }
+            if now != prev {
+                let _ = handle.emit("state-changed", ());
+            }
+            prev = now;
+        }
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrayState {
+    Off,
+    On,
+    Problem,
+}
+
+fn tray_icon(s: TrayState) -> tauri::image::Image<'static> {
+    let bytes: &'static [u8] = match s {
+        TrayState::Off => include_bytes!("../icons/tray-off.png"),
+        TrayState::On => include_bytes!("../icons/tray-on.png"),
+        TrayState::Problem => include_bytes!("../icons/tray-error.png"),
+    };
+    tauri::image::Image::from_bytes(bytes).expect("tray icon")
+}
+
+fn set_tray(handle: &AppHandle, s: TrayState) {
+    if let Some(tray) = handle.tray_by_id("main") {
+        let _ = tray.set_icon(Some(tray_icon(s)));
+        let tip = match s {
+            TrayState::Off => format!("{APP_NAME} · kapalı"),
+            TrayState::On => format!("{APP_NAME} · açık"),
+            TrayState::Problem => format!("{APP_NAME} · erişim sorunu"),
+        };
+        let _ = tray.set_tooltip(Some(tip));
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .setup(|app| {
+            let cfg_path = app.path().app_config_dir()?.join("config.json");
+            migrate_old_config(&cfg_path);
+            let cfg = config::load(&cfg_path);
+            let log = Log::new();
+            log.attach(app.handle().clone());
+            let shared = Shared { resolver: Arc::new(Resolver::new()?), stats: Arc::new(Stats::default()), log: log.clone() };
+            let state = Arc::new(App {
+                cfg: Mutex::new(cfg.clone()),
+                cfg_path,
+                proxy: tokio::sync::Mutex::new(None),
+                running: AtomicBool::new(false),
+                shared,
+                probing: AtomicBool::new(false),
+                health: Mutex::new(Health::default()),
+                fails: AtomicU32::new(0),
+            });
+            app.manage(state.clone());
+            build_tray(app, state.clone())?;
+
+            let minimized = std::env::args().any(|a| a == "--minimized") || cfg.start_minimized;
+            if !minimized {
+                show_main(app.handle());
+            }
+            log.info(format!("{APP_NAME} v{VERSION} başlatıldı"));
+            if cfg.start_with_windows {
+                // Keeps the Run entry pointing at the current exe (and app name).
+                if let Err(e) = config::set_autostart(true) {
+                    log.warn(format!("{e:#}"));
+                }
+            }
+
+            let handle = app.handle().clone();
+            let st = state.clone();
+            tauri::async_runtime::spawn(async move {
+                if cfg.auto_connect && !cfg.first_run {
+                    match st.connect().await {
+                        Ok(_) => {
+                            spawn_health(&st, &handle);
+                            if cfg.launch_discord_on_connect {
+                                match do_launch(&st, false).await {
+                                    Ok("needs_restart") => st.shared.log.info("Discord korumasız açık — korumalı kullanmak için Discord'u yeniden başlat"),
+                                    Ok(_) => {}
+                                    Err(e) => st.shared.log.error(e),
+                                }
+                            }
+                        }
+                        Err(e) => st.shared.log.error(format!("{e:#}")),
+                    }
+                    let _ = handle.emit("state-changed", ());
+                }
+                spawn_guard(st.clone(), handle.clone());
+                let mut tick: u64 = 0;
+                let mut tray = TrayState::Off;
+                set_tray(&handle, tray);
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    tick += 1;
+                    let running = st.running.load(Ordering::Relaxed);
+                    let want = match (running, st.health.lock().unwrap().ok) {
+                        (false, _) => TrayState::Off,
+                        (true, Some(false)) => TrayState::Problem,
+                        (true, _) => TrayState::On,
+                    };
+                    if want != tray {
+                        tray = want;
+                        set_tray(&handle, tray);
+                    }
+                    let _ = handle.emit("stats", Tick { running, stats: st.shared.stats.snapshot() });
+                    if running && tick % 30 == 0 {
+                        health_check(st.clone(), handle.clone()).await;
+                    }
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_snapshot,
+            list_strategies,
+            get_logs,
+            connect,
+            disconnect,
+            set_strategy,
+            run_probe,
+            launch_discord,
+            save_settings,
+            quit_app
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

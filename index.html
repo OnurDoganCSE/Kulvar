@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kulvar</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+  <body data-state="off">
+    <div class="app">
+      <!-- ───────── title bar ───────── -->
+      <header class="titlebar" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
+          <img src="/src/assets/logo-mark.svg" alt="" class="brand-logo" />
+          <span class="wordmark" data-tauri-drag-region>KUL<b>VAR</b></span>
+          <span class="chip mono" id="ver">v0.1.0</span>
+        </div>
+        <div class="tb-status" data-tauri-drag-region>
+          <span class="dot" aria-hidden="true"></span><span id="tb-text" role="status">Kapalı</span>
+        </div>
+        <div class="win-btns">
+          <button id="btn-min" title="Küçült" aria-label="Küçült" data-icon="minus"></button>
+          <button id="btn-close" class="close" title="Tepsiye gizle" aria-label="Tepsiye gizle" data-icon="x"></button>
+        </div>
+      </header>
+
+      <!-- ───────── nav rail ───────── -->
+      <nav class="rail" aria-label="Sayfalar">
+        <button class="nav active" data-page="home"><i data-icon="gauge"></i><span>Panel</span></button>
+        <button class="nav" data-page="strategies"><i data-icon="layers"></i><span>Strateji</span></button>
+        <button class="nav" data-page="logs"><i data-icon="terminal"></i><span>Kayıtlar</span></button>
+        <button class="nav" data-page="settings"><i data-icon="sliders"></i><span>Ayarlar</span></button>
+        <div class="rail-foot" title="Sürücü yok · Oyunlara dokunmaz · Yönetici izni yok">
+          <i data-icon="shield"></i>
+        </div>
+      </nav>
+
+      <main>
+        <!-- ───────── home ───────── -->
+        <section class="page active" id="page-home">
+          <div class="banner hidden" id="onboard">
+            <i data-icon="radar"></i>
+            <div>
+              <b>İlk kurulum: hattını tarayalım</b>
+              <span>Otomatik tarama, operatörün için çalışan en hafif yöntemi ~20 saniyede bulur.</span>
+            </div>
+            <button class="btn primary sm" data-action="scan">Taramayı başlat</button>
+          </div>
+
+          <div class="home-grid">
+            <div class="card reactor">
+              <div class="reactor-head">
+                <span class="eyebrow">Durum</span>
+                <span class="chip" id="strategy-chip">—</span>
+              </div>
+
+              <button class="power" id="power" aria-label="Bağlan / Bağlantıyı kes">
+                <svg class="power-ring" viewBox="0 0 200 200" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="ring-g" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0" stop-color="var(--ring-a)" />
+                      <stop offset="1" stop-color="var(--ring-b)" />
+                    </linearGradient>
+                  </defs>
+                  <circle class="ring-track" cx="100" cy="100" r="92" />
+                  <circle class="ring-arc" cx="100" cy="100" r="92" />
+                  <circle class="ring-ticks" cx="100" cy="100" r="80" />
+                </svg>
+                <span class="power-core"><i data-icon="power"></i></span>
+              </button>
+
+              <h1 id="status-title">Bağlantı kapalı</h1>
+              <p id="status-sub">Başlatmak için güç düğmesine bas.</p>
+
+              <div class="actions">
+                <button class="btn primary" id="btn-discord"><i data-icon="play"></i><span>Discord'u başlat</span></button>
+                <button class="btn ghost" data-action="scan"><i data-icon="radar"></i><span>Otomatik tara</span></button>
+              </div>
+            </div>
+
+            <div class="side">
+              <div class="tiles">
+                <div class="tile" id="t-health">
+                  <span class="t-label"><i data-icon="activity"></i>Discord yanıt süresi</span>
+                  <span class="t-val"><b id="v-health">—</b><small id="u-health"></small></span>
+                  <span class="t-foot" id="f-health">Bağlanınca ölçülür</span>
+                </div>
+                <div class="tile">
+                  <span class="t-label"><i data-icon="link"></i>Aktif bağlantı</span>
+                  <span class="t-val"><b id="v-active">0</b></span>
+                  <span class="t-foot" id="f-total">toplam 0</span>
+                </div>
+                <div class="tile">
+                  <span class="t-label"><i data-icon="zap"></i>Korunan bağlantı</span>
+                  <span class="t-val"><b id="v-desync">0</b></span>
+                  <span class="t-foot">bölünerek gönderilen TLS açılışı</span>
+                </div>
+                <div class="tile">
+                  <span class="t-label"><i data-icon="arrows"></i>Trafik</span>
+                  <span class="t-val"><b id="v-traffic">0</b><small id="u-traffic">B</small></span>
+                  <span class="t-foot mono" id="f-traffic">↑ 0 B · ↓ 0 B</span>
+                </div>
+              </div>
+
+              <div class="card feed">
+                <div class="card-head">
+                  <span class="eyebrow">Canlı akış</span>
+                  <button class="link" data-goto="logs">Tümü →</button>
+                </div>
+                <ol id="feed" class="mono"></ol>
+              </div>
+            </div>
+          </div>
+
+          <div class="trust">
+            <span class="trust-lead"><i data-icon="shield"></i>Güvenli tasarım</span>
+            <span><i data-icon="chip"></i>Sürücü yok</span>
+            <span><i data-icon="ban"></i>Oyunlara dokunmaz</span>
+            <span><i data-icon="user"></i>Yönetici izni yok</span>
+            <span><i data-icon="filter"></i>Sadece Discord trafiği</span>
+          </div>
+        </section>
+
+        <!-- ───────── strategies ───────── -->
+        <section class="page" id="page-strategies">
+          <header class="page-head">
+            <div>
+              <h2>Stratejiler</h2>
+              <p>Otomatik tarama her yöntemi gerçek Discord sunucularına karşı <span id="probe-tests">15</span>'er kez dener (Discord güncellemeleri dahil) ve en hafif çalışanı seçer.</p>
+            </div>
+            <button class="btn primary" data-action="scan" id="btn-scan-big"><i data-icon="radar"></i><span>Otomatik tara</span></button>
+          </header>
+          <div class="diag" id="diag" role="status"></div>
+          <div class="best" id="best"></div>
+          <details class="adv" id="adv">
+            <summary><i data-icon="layers"></i><span>Tüm yöntemler</span><small id="adv-count"></small></summary>
+            <div class="strat-list" id="strat-list"></div>
+          </details>
+        </section>
+
+        <!-- ───────── logs ───────── -->
+        <section class="page" id="page-logs">
+          <header class="page-head">
+            <div>
+              <h2>Kayıtlar</h2>
+              <p>Bağlantılar, taramalar ve hatalar. Sorun bildirirken buradan kopyalayabilirsin.</p>
+            </div>
+            <div class="row">
+              <div class="seg" id="log-filter">
+                <button class="active" data-f="all">Tümü</button>
+                <button data-f="warn">Uyarılar</button>
+              </div>
+              <button class="btn ghost sm" id="btn-copy"><i data-icon="copy"></i><span>Kopyala</span></button>
+            </div>
+          </header>
+          <div class="console mono" id="log-full"></div>
+        </section>
+
+        <!-- ───────── settings ───────── -->
+        <section class="page" id="page-settings">
+          <header class="page-head">
+            <div>
+              <h2>Ayarlar</h2>
+              <p>Değişiklikler anında kaydedilir.</p>
+            </div>
+          </header>
+          <div class="settings-grid">
+            <div class="card">
+              <div class="card-head"><span class="eyebrow">Genel</span></div>
+              <label class="toggle">
+                <input type="checkbox" data-setting="start_with_windows" />
+                <span class="track"><i></i></span>
+                <span class="t-text"><b>Windows ile başlat</b><small>Oturum açınca tepside sessizce açılır.</small></span>
+              </label>
+              <label class="toggle">
+                <input type="checkbox" data-setting="start_minimized" />
+                <span class="track"><i></i></span>
+                <span class="t-text"><b>Pencereyi gizli başlat</b><small>Elle açınca da sadece tepsi simgesi görünür. (Windows ile açılışta zaten gizlidir.)</small></span>
+              </label>
+              <label class="toggle">
+                <input type="checkbox" data-setting="auto_connect" />
+                <span class="track"><i></i></span>
+                <span class="t-text"><b>Açılışta otomatik bağlan</b><small>Korumayı uygulama açılır açılmaz başlatır.</small></span>
+              </label>
+              <label class="toggle">
+                <input type="checkbox" data-setting="launch_discord_on_connect" />
+                <span class="track"><i></i></span>
+                <span class="t-text"><b>Bağlanınca Discord'u aç</b><small>Discord kapalıysa proxy ile başlatır.</small></span>
+              </label>
+              <label class="toggle">
+                <input type="checkbox" data-setting="guard_discord" />
+                <span class="track"><i></i></span>
+                <span class="t-text"><b>Discord'u hep korumalı aç</b><small>Discord kısayoldan, Windows açılışında ya da kendi güncellemesinden sonra korumasız açılırsa birkaç saniye içinde korumalı yeniden başlatılır.</small></span>
+              </label>
+              <label class="toggle">
+                <input type="checkbox" data-setting="discord_fail_open" />
+                <span class="track"><i></i></span>
+                <span class="t-text"><b>Güncelleme takılırsa yine de aç</b><small>Discord'un güncelleyicisi engellenirse 8 sn sonra kurulu sürümle açılır (Discord'un kendi ayarı).</small></span>
+              </label>
+              <label class="toggle">
+                <input type="checkbox" data-setting="auto_fallback" />
+                <span class="track"><i></i></span>
+                <span class="t-text"><b>Otomatik yedek strateji</b><small>Erişim 3 kez kopunca sıradaki çalışan stratejiye geçer.</small></span>
+              </label>
+            </div>
+
+            <div class="col">
+              <div class="card">
+                <div class="card-head"><span class="eyebrow">Bağlantı</span></div>
+                <div class="field">
+                  <label for="s-port">Yerel proxy portu</label>
+                  <input id="s-port" class="mono" type="number" min="1024" max="65535" inputmode="numeric" />
+                  <small>Değiştirirsen Discord'u yeniden başlatman gerekir.</small>
+                </div>
+                <dl class="kv">
+                  <dt>Discord</dt><dd id="kv-discord">—</dd>
+                  <dt>DNS</dt><dd id="kv-doh">—</dd>
+                </dl>
+              </div>
+              <div class="card about">
+                <div class="card-head"><span class="eyebrow">Nasıl çalışır?</span></div>
+                <p>Kulvar, bilgisayarında sadece <b>127.0.0.1</b> adresini dinleyen küçük bir proxy açar. Discord bu proxy ile başlatılır; Discord adreslerinin ilk TLS paketi, DPI'ın site adını okuyamayacağı şekilde bölünür. Diğer tüm trafik dokunulmadan geçer.</p>
+                <p class="muted">Çekirdek sürücüsü yüklemez, başka programların içine girmez, Discord'un program dosyalarına dokunmaz, sertifika kurmaz. Tek istisna: "Güncelleme takılırsa yine de aç" açıksa Discord'un kendi <span class="mono">settings.json</span> dosyasına tek bir ayar yazılır (önce yedeği alınır, ayarı kapatınca silinir).</p>
+                <p class="muted small">Kulvar bağımsız bir projedir; Discord Inc. ile bağlantılı değildir.</p>
+              </div>
+              <div class="card quit">
+                <div>
+                  <b>Uygulamadan çık</b>
+                  <small>Pencereyi kapatmak uygulamayı tepsiye gizler. Tamamen çıkınca koruma kapanır.</small>
+                </div>
+                <button class="btn ghost sm" id="btn-quit"><i data-icon="power"></i><span>Çık</span></button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div class="modal hidden" id="modal">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="m-title" aria-describedby="m-text">
+        <i data-icon="alert" class="modal-icon"></i>
+        <h3 id="m-title"></h3>
+        <p id="m-text"></p>
+        <div class="actions">
+          <button class="btn ghost" id="m-cancel">Vazgeç</button>
+          <button class="btn primary" id="m-ok">Tamam</button>
+        </div>
+      </div>
+    </div>
+    <div class="toasts" id="toasts"></div>
+  </body>
+</html>
