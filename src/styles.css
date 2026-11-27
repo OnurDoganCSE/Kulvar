@@ -424,3 +424,8 @@ body[data-state="checking"] .power-core { color: var(--cyan); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+/* round 3: slow latency, warning banner */
+#t-health.slow b { color: var(--warn); }
+.banner.warn { border-color: rgba(255, 181, 71, 0.45); background: linear-gradient(90deg, rgba(255, 181, 71, 0.14), rgba(255, 181, 71, 0.03)); }
+.banner.warn > svg.i { color: var(--warn); }

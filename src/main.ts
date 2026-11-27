@@ -5,7 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 // ───────────────────────── types ─────────────────────────
 type Strategy = { id: string; name: string; desc: string; tag: string; delay_ms: number };
 type Stats = { active: number; total: number; desynced: number; up: number; down: number; failed: number; resets: number };
-type Health = { ok: boolean | null; latency_ms: number | null; checked_at: number | null; detail: string };
+type Health = { ok: boolean | null; latency_ms: number | null; samples: number; checked_at: number | null; detail: string };
 type ProbeResult = { id: string; ok: boolean; latency_ms: number | null; passed: number; total: number; detail: string };
 type Config = {
   port: number;
@@ -34,6 +34,7 @@ type Snapshot = {
   discord_state: "closed" | "proxied" | "direct";
   probing: boolean;
   probe_tests: number;
+  conflict: string | null;
   doh: string;
   version: string;
 };
@@ -170,6 +171,12 @@ function renderStatus() {
   $("#tb-text").textContent = tb;
   $("#strategy-chip").textContent = s.strategy.name;
   $("#ver").textContent = `v${s.version}`;
+  const cb = $("#conflict-banner");
+  cb.classList.toggle("hidden", !s.conflict);
+  if (s.conflict) {
+    $("#conflict-title").textContent = `${s.conflict} açık`;
+    $("#conflict-sub").textContent = `${s.conflict} ile Kulvar aynı anda çalışınca Discord bağlantısı bozulabilir. ${s.conflict} programını (veya servisini) kapatman önerilir.`;
+  }
   // Only after a first-run scan came back empty (it retries by itself).
   $("#onboard").classList.toggle("hidden", !s.config.first_run || scan.active || !s.config.last_probe_at);
 
@@ -201,16 +208,19 @@ function renderStats(st: Stats) {
 function renderHealth() {
   const s = snap!;
   const tile = $("#t-health");
-  tile.classList.remove("good", "bad");
+  tile.classList.remove("good", "bad", "slow");
   if (!s.running || s.health.ok === null) {
     $("#v-health").textContent = "—";
     $("#u-health").textContent = "";
     $("#f-health").textContent = s.running ? "Ölçülüyor…" : "Bağlanınca ölçülür";
   } else if (s.health.ok) {
-    tile.classList.add("good");
-    $("#v-health").textContent = String(s.health.latency_ms);
+    const ms = s.health.latency_ms ?? 0;
+    tile.classList.add(ms > 800 ? "slow" : "good");
+    $("#v-health").textContent = String(ms);
     $("#u-health").textContent = "ms";
-    $("#f-health").textContent = `${ago(s.health.checked_at)} · oyun pingi değildir`;
+    const n = s.health.samples > 1 ? `son ${s.health.samples} ölçümün ortası · ` : "";
+    $("#f-health").textContent = `${n}${ago(s.health.checked_at)} · oyun pingi değildir`;
+    $("#f-health").title = ms > 800 ? "Yavaş: sürekli böyleyse Strateji sayfasından yeniden tara" : "";
   } else {
     tile.classList.add("bad");
     $("#v-health").textContent = "Yok";

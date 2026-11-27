@@ -178,3 +178,23 @@ pub fn remove_fail_open(info: &DiscordInfo) -> Result<bool> {
     write_settings(&path, &m)?;
     Ok(true)
 }
+
+/// Uninstall: drop our key (and our backups) from every Discord flavor's
+/// settings.json, whether or not that flavor is still installed.
+pub fn remove_fail_open_everywhere() {
+    let Some(roaming) = std::env::var_os("APPDATA") else { return };
+    for flavor in ["discord", "discordptb", "discordcanary"] {
+        let path = Path::new(&roaming).join(flavor).join("settings.json");
+        if let Ok(mut m) = read_settings(&path) {
+            if m.shift_remove(DEADLINE_KEY).is_some() {
+                let tmp = path.with_extension("json.kulvar.tmp");
+                if serde_json::to_string_pretty(&m).ok().and_then(|j| std::fs::write(&tmp, j).ok()).is_some() {
+                    let _ = std::fs::rename(&tmp, &path);
+                }
+            }
+        }
+        for ext in ["json.kulvar.bak", "json.discordns.bak"] {
+            let _ = std::fs::remove_file(path.with_extension(ext));
+        }
+    }
+}

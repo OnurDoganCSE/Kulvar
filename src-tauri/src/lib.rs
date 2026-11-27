@@ -48,10 +48,14 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Serialize, Clone, Default)]
 struct Health {
     ok: Option<bool>,
+    /// Median of the last few successful checks (one slow check isn't news).
     latency_ms: Option<u64>,
+    samples: u32,
     checked_at: Option<u64>,
     detail: String,
 }
+
+const LATENCY_SAMPLES: usize = 5;
 
 pub struct App {
     cfg: Mutex<Config>,
@@ -62,6 +66,9 @@ pub struct App {
     probing: AtomicBool,
     health: Mutex<Health>,
     fails: AtomicU32,
+    latencies: Mutex<std::collections::VecDeque<u64>>,
+    /// Another DPI tool running at the same time (GoodbyeDPI, zapret...).
+    conflict: Mutex<Option<String>>,
 }
 
 #[derive(Serialize)]
@@ -76,6 +83,7 @@ struct Snapshot {
     discord_state: discord::RunState,
     probing: bool,
     probe_tests: u32,
+    conflict: Option<String>,
     doh: &'static str,
     version: &'static str,
 }
@@ -133,6 +141,7 @@ impl App {
         }
         self.running.store(false, Ordering::Relaxed);
         *self.health.lock().unwrap() = Health::default();
+        self.latencies.lock().unwrap().clear();
     }
 
     /// Applies the configured strategy to the running proxy without dropping
@@ -169,6 +178,7 @@ impl App {
             discord_state,
             probing: self.probing.load(Ordering::Relaxed),
             probe_tests: probe::TESTS,
+            conflict: self.conflict.lock().unwrap().clone(),
             doh: self.shared.resolver.provider_name(),
             version: VERSION,
         }
@@ -196,8 +206,17 @@ async fn health_check(app: Arc<App>, handle: AppHandle) {
     let h = {
         let mut h = app.health.lock().unwrap();
         match &r {
-            Ok(ms) => *h = Health { ok: Some(true), latency_ms: Some(*ms), checked_at: Some(now_ms()), detail: String::new() },
-            Err(e) => *h = Health { ok: Some(false), latency_ms: None, checked_at: Some(now_ms()), detail: e.to_string() },
+            Ok(ms) => {
+                let mut l = app.latencies.lock().unwrap();
+                l.push_back(*ms);
+                while l.len() > LATENCY_SAMPLES {
+                    l.pop_front();
+                }
+                let mut v: Vec<u64> = l.iter().copied().collect();
+                v.sort_unstable();
+                *h = Health { ok: Some(true), latency_ms: Some(v[v.len() / 2]), samples: v.len() as u32, checked_at: Some(now_ms()), detail: String::new() }
+            }
+            Err(e) => *h = Health { ok: Some(false), latency_ms: None, samples: 0, checked_at: Some(now_ms()), detail: e.to_string() },
         }
         h.clone()
     };
@@ -229,11 +248,13 @@ async fn fallback(app: &Arc<App>, handle: &AppHandle) {
     };
     let Some(id) = next else {
         app.shared.log.warn("Çalışan yedek strateji yok — Strateji sayfasından yeniden tara");
+        notify(handle, "Discord'a erişilemiyor", "Kulvar'ın yöntemi bu hatta artık çalışmıyor. Kulvar'ı açıp yeniden tarama yap.");
         return;
     };
     app.cfg.lock().unwrap().strategy_id = id.clone();
     app.save();
     app.shared.log.warn(format!("Yedek stratejiye geçiliyor: {} (açık bağlantılar korunuyor)", desync::by_id(&id).name));
+    notify(handle, "Yedek yönteme geçildi", &format!("Discord erişimi koptuğu için \"{}\" yöntemine geçildi. Açık bağlantılar korunuyor.", desync::by_id(&id).name));
     app.apply_strategy().await;
     let _ = handle.emit("state-changed", ());
 }
@@ -320,6 +341,7 @@ fn spawn_update_check(app: Arc<App>, handle: AppHandle) {
                 Ok(Some(u)) if announced.as_deref() != Some(u.version.as_str()) => {
                     app.shared.log.info(format!("Yeni sürüm var: v{} — Panel'den güncelleyebilirsin", u.version));
                     let _ = handle.emit("update-available", UpdateInfo { version: u.version.clone(), notes: u.body.clone() });
+                    notify(&handle, &format!("Kulvar v{} hazır", u.version), "Güncellemek için Kulvar'ı aç ve Panel'deki Güncelle düğmesine bas.");
                     announced = Some(u.version);
                 }
                 Ok(_) => {}
@@ -599,6 +621,9 @@ async fn startup(st: Arc<App>, handle: AppHandle, cfg: Config) {
                 break;
             }
             st.shared.log.warn(format!("Çalışan yöntem bulunamadı — internet bağlantını kontrol et; {wait} sn sonra yeniden denenecek"));
+            if wait == 15 {
+                notify(&handle, "Çalışan yöntem bulunamadı", "İnternet bağlantını kontrol et. Kulvar kendisi yeniden denemeye devam ediyor.");
+            }
             tokio::time::sleep(Duration::from_secs(wait)).await;
             wait = (wait * 2).min(300);
         }
@@ -655,6 +680,7 @@ fn spawn_guard(app: Arc<App>, handle: AppHandle) {
                 } else {
                     recent.push(std::time::Instant::now());
                     app.shared.log.warn("Discord korumasız açıldı (kısayol veya kendi güncellemesi) — korumalı yeniden başlatılıyor");
+                    notify(&handle, "Discord korumalı yeniden açılıyor", "Discord Kulvar'ın dışından açıldığı için bağlanamazdı; birkaç saniye içinde korumalı olarak yeniden açılacak.");
                     // Let a just-started Discord settle so the kill is clean.
                     tokio::time::sleep(Duration::from_millis(800)).await;
                     match do_launch(&app, true).await {
@@ -672,6 +698,99 @@ fn spawn_guard(app: Arc<App>, handle: AppHandle) {
             prev = now;
         }
     });
+}
+
+/// Windows toast, only when the window isn't in front (otherwise the UI says it).
+fn notify(handle: &AppHandle, title: &str, body: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    let in_front = handle
+        .get_webview_window("main")
+        .is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false));
+    if !in_front {
+        let _ = handle.notification().builder().title(title).body(body).show();
+    }
+}
+
+/// Other DPI tools that rewrite the same packets; running both gives
+/// unpredictable results.
+const CONFLICTS: &[(&str, &str)] = &[("goodbyedpi.exe", "GoodbyeDPI"), ("winws.exe", "Zapret"), ("byedpi.exe", "ByeDPI"), ("ciadpi.exe", "ByeDPI")];
+
+fn detect_conflict() -> Option<String> {
+    CONFLICTS.iter().find(|(exe, _)| !win::pids(exe).is_empty()).map(|(_, name)| name.to_string())
+}
+
+/// Address of the interface the default route uses (no packet is sent).
+fn route_ip() -> Option<std::net::IpAddr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("1.1.1.1:53").ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_unspecified()).then_some(ip)
+}
+
+/// Watches for (a) a different network (Wi-Fi to phone hotspot, another ISP)
+/// and re-validates the method there, rescanning if it no longer works, and
+/// (b) conflicting DPI tools.
+fn spawn_watchers(app: Arc<App>, handle: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut net = tokio::task::spawn_blocking(route_ip).await.ok().flatten();
+        let mut tick = 0u64;
+        loop {
+            if tick % 3 == 0 {
+                let found = tokio::task::spawn_blocking(detect_conflict).await.ok().flatten();
+                let prev = std::mem::replace(&mut *app.conflict.lock().unwrap(), found.clone());
+                if found != prev {
+                    if let Some(name) = &found {
+                        app.shared.log.warn(format!("{name} açık — Kulvar ile aynı anda çalışması Discord bağlantısını bozabilir; kapatman önerilir"));
+                        notify(&handle, &format!("{name} açık"), &format!("{name} ile Kulvar aynı anda çalışınca Discord bağlantısı bozulabilir. {name} programını kapatman önerilir."));
+                    } else if let Some(name) = prev {
+                        app.shared.log.ok(format!("{name} kapandı"));
+                    }
+                    let _ = handle.emit("state-changed", ());
+                }
+            }
+            tick += 1;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+
+            let now = tokio::task::spawn_blocking(route_ip).await.ok().flatten();
+            let Some(now) = now else { continue }; // offline: keep the last network
+            if net == Some(now) {
+                continue;
+            }
+            let first_seen = net.is_none();
+            net = Some(now);
+            if first_seen || !app.running.load(Ordering::Relaxed) {
+                continue;
+            }
+            app.shared.log.info("Ağ değişti — Discord erişimi yeniden kontrol ediliyor");
+            app.latencies.lock().unwrap().clear();
+            tokio::time::sleep(Duration::from_secs(5)).await; // let DHCP/DNS settle
+            health_check(app.clone(), handle.clone()).await;
+            let failed = app.health.lock().unwrap().ok == Some(false);
+            if failed && !app.probing.load(Ordering::Relaxed) {
+                app.shared.log.warn("Bu ağda mevcut yöntem çalışmıyor — yeniden taranıyor");
+                let before = app.cfg.lock().unwrap().strategy_id.clone();
+                let _ = do_probe(&app, &handle).await;
+                let (after, none) = {
+                    let c = app.cfg.lock().unwrap();
+                    (c.strategy_id.clone(), c.ranked.is_empty())
+                };
+                if none {
+                    notify(&handle, "Bu ağda Discord'a erişilemiyor", "Yeni ağda çalışan bir yöntem bulunamadı. İnternet bağlantını kontrol et.");
+                } else if after != before {
+                    notify(&handle, "Yeni ağa uyum sağlandı", &format!("Bu ağ için \"{}\" yöntemi seçildi.", desync::by_id(&after).name));
+                }
+                let _ = handle.emit("state-changed", ());
+            }
+        }
+    });
+}
+
+/// `kulvar.exe --cleanup`, run by the uninstaller: undo everything Kulvar
+/// changed outside its own folder.
+pub fn cleanup() {
+    let _ = win::set_run_value(APP_ID, None);
+    let _ = win::set_run_value("discordns", None);
+    discord::remove_fail_open_everywhere();
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -707,6 +826,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let cfg_path = app.path().app_config_dir()?.join("config.json");
             migrate_old_config(&cfg_path);
@@ -723,6 +843,8 @@ pub fn run() {
                 probing: AtomicBool::new(false),
                 health: Mutex::new(Health::default()),
                 fails: AtomicU32::new(0),
+                latencies: Mutex::new(Default::default()),
+                conflict: Mutex::new(None),
             });
             app.manage(state.clone());
             build_tray(app, state.clone())?;
@@ -745,6 +867,7 @@ pub fn run() {
                 tauri::async_runtime::spawn(startup(st.clone(), handle.clone(), cfg.clone()));
                 spawn_guard(st.clone(), handle.clone());
                 spawn_update_check(st.clone(), handle.clone());
+                spawn_watchers(st.clone(), handle.clone());
                 let mut tick: u64 = 0;
                 let mut tray = TrayState::Off;
                 set_tray(&handle, tray);
