@@ -48,6 +48,15 @@
             <button class="btn primary sm" data-action="scan">Taramayı başlat</button>
           </div>
 
+          <div class="banner update hidden" id="update-banner" role="status">
+            <i data-icon="download"></i>
+            <div>
+              <b id="update-title">Yeni sürüm hazır</b>
+              <span id="update-sub">Güncelleme birkaç saniye sürer; bu sırada Discord bağlantısı kısa süre kopar, maç arasında yapman önerilir.</span>
+            </div>
+            <button class="btn primary sm" id="btn-update"><span>Güncelle</span></button>
+          </div>
+
           <div class="home-grid">
             <div class="card reactor">
               <div class="reactor-head">
@@ -216,6 +225,7 @@
                 <dl class="kv">
                   <dt>Discord</dt><dd id="kv-discord">—</dd>
                   <dt>DNS</dt><dd id="kv-doh">—</dd>
+                  <dt>Sürüm</dt><dd><span id="kv-ver">—</span> · <button class="link" id="btn-check-update">Güncellemeleri denetle</button></dd>
                 </dl>
               </div>
               <div class="card about">

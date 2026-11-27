@@ -34,14 +34,19 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "publisher": "Kulvar",
     "shortDescription": "Kulvar — Discord için yerel bağlantı düzenleyici (sürücüsüz)",
     "category": "Utility",
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "languages": ["Turkish", "English"]
+        "languages": [
+          "Turkish",
+          "English"
+        ]
       }
     },
     "icon": [
@@ -50,6 +55,18 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg0RDU4RjlFRTIzRUJDNzMKUldSenZEN2luby9WaEdrUEg5K1kwTzE1NGdIUHNEUTNqWFk1ZXVtTWV1blY3Nlo2dUdWbXZRcU8K",
+      "endpoints": [
+        "https://github.com/OnurDoganCSE/Kulvar/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

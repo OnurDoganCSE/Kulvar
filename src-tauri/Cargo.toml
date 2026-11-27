@@ -27,6 +27,7 @@ anyhow = "1.0.105"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "socks", "http2"] }
 tauri-plugin-single-instance = "2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_Registry", "Wdk_System_Threading"] }
+tauri-plugin-updater = "2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

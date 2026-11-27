@@ -70,6 +70,7 @@ const ICONS: Record<string, string> = {
   alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
   loader: '<path d="M21 12a9 9 0 1 1-6.22-8.56"/>',
   circle: '<circle cx="12" cy="12" r="3"/>',
+  download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
 };
 const icon = (name: string) => `<svg class="i" viewBox="0 0 24 24">${ICONS[name] ?? ""}</svg>`;
 function hydrateIcons(root: ParentNode = document) {
@@ -294,6 +295,7 @@ function renderSettings() {
   $("#kv-discord").textContent = snap.discord ? `${snap.discord.flavor} v${snap.discord.version}${dsText}` : "Bulunamadı";
   $("#kv-discord").title = snap.discord?.exe ?? "";
   $("#kv-doh").textContent = `DNS-over-HTTPS · ${snap.doh}`;
+  $("#kv-ver").textContent = `v${snap.version}`;
 }
 
 // ───────────────────────── logs ─────────────────────────
@@ -489,12 +491,55 @@ async function saveSettings() {
   }
 }
 
+// ───────────────────────── updates ─────────────────────────
+type UpdateInfo = { version: string; notes: string | null };
+let updating = false;
+
+function showUpdate(u: UpdateInfo) {
+  $("#update-title").textContent = `Yeni sürüm hazır: v${u.version}`;
+  $("#update-banner").classList.remove("hidden");
+}
+
+async function checkUpdate() {
+  try {
+    const u = await invoke<UpdateInfo | null>("check_update");
+    if (u) { showUpdate(u); goto("home"); }
+    else toast("Kulvar güncel", "ok");
+  } catch (e) {
+    toast(`Güncelleme denetlenemedi: ${e}`, "error");
+  }
+}
+
+async function installUpdate() {
+  if (updating) return;
+  const ok = await ask({
+    title: "Kulvar güncellensin mi?",
+    text: "Yeni sürüm indirilip kurulacak ve Kulvar kendini yeniden açacak. Bu birkaç saniye sürer; Discord'un bağlantısı (sesli sohbet dahil) bu arada kısa süre kopar ve sonra kendiliğinden geri gelir.",
+    ok: "Güncelle",
+  });
+  if (!ok) return;
+  updating = true;
+  const btn = $<HTMLButtonElement>("#btn-update");
+  btn.disabled = true;
+  btn.querySelector("span")!.textContent = "İndiriliyor…";
+  try {
+    await invoke("install_update");
+  } catch (e) {
+    toast(`Güncelleme kurulamadı: ${e}`, "error");
+    btn.disabled = false;
+    btn.querySelector("span")!.textContent = "Güncelle";
+    updating = false;
+  }
+}
+
 // ───────────────────────── wiring ─────────────────────────
 function wire() {
   const win = getCurrentWindow();
   $("#btn-min").onclick = () => win.minimize();
   $("#btn-close").onclick = hideToTray;
   $("#btn-quit").onclick = quitApp;
+  $("#btn-update").onclick = installUpdate;
+  $("#btn-check-update").onclick = checkUpdate;
 
   document.querySelectorAll<HTMLElement>(".nav").forEach((n) => (n.onclick = () => goto(n.dataset.page!)));
   document.addEventListener("click", (e) => {
@@ -558,6 +603,11 @@ async function main() {
     renderHealth();
   });
   await listen<LogLine>("log", (e) => pushLog(e.payload));
+  await listen<UpdateInfo>("update-available", (e) => showUpdate(e.payload));
+  await listen<number>("update-progress", (e) => {
+    const s = $("#btn-update").querySelector("span");
+    if (s) s.textContent = `İndiriliyor… %${e.payload}`;
+  });
   await listen("state-changed", () => refresh());
   await listen("ask-restart-discord", async () => { if (await askRestart()) launchDiscord(true); });
   await listen<ProbeEvent>("probe", (e) => {

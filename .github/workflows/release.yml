@@ -1,0 +1,74 @@
+# Push to main → if the version in tauri.conf.json has no release yet,
+# build the Windows installer, sign the update and publish a GitHub Release
+# (with latest.json, which installed copies check for updates).
+# New version: `npm run bump -- 0.2.0`, commit, push.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          V=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY secret yok — güncelleme imzalanamaz, yayın atlandı."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          elif gh release view "v$V" --json assets -q '.assets[].name' 2>/dev/null | grep -qx latest.json; then
+            echo "v$V zaten yayınlanmış, yeni sürüm yok."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        with:
+          tagName: v__VERSION__
+          releaseName: Kulvar v__VERSION__
+          releaseBody: |
+            Kurulum için `Kulvar_${{ needs.check.outputs.version }}_x64-setup.exe` dosyasını indir.
+            Yüklü Kulvar bu sürümü kendisi bulur ve Panel'de "Güncelle" düğmesi çıkar.
+
+            Dosya imzasız olduğu için Windows SmartScreen uyarı verebilir: "Ek bilgi" → "Yine de çalıştır".
+          releaseDraft: false
+          prerelease: false

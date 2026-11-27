@@ -296,6 +296,67 @@ async fn do_launch(app: &Arc<App>, force: bool) -> Result<&'static str, String> 
     Ok("started")
 }
 
+// ───────────────────────── updates ─────────────────────────
+
+#[derive(Serialize, Clone)]
+struct UpdateInfo {
+    version: String,
+    notes: Option<String>,
+}
+
+async fn find_update(handle: &AppHandle) -> anyhow::Result<Option<tauri_plugin_updater::Update>> {
+    use tauri_plugin_updater::UpdaterExt;
+    Ok(handle.updater()?.check().await?)
+}
+
+/// Checks GitHub Releases shortly after start and then every 6 hours. Only
+/// announces; installing waits for the user so a match is never interrupted.
+fn spawn_update_check(app: Arc<App>, handle: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        let mut announced: Option<String> = None;
+        loop {
+            match find_update(&handle).await {
+                Ok(Some(u)) if announced.as_deref() != Some(u.version.as_str()) => {
+                    app.shared.log.info(format!("Yeni sürüm var: v{} — Panel'den güncelleyebilirsin", u.version));
+                    let _ = handle.emit("update-available", UpdateInfo { version: u.version.clone(), notes: u.body.clone() });
+                    announced = Some(u.version);
+                }
+                Ok(_) => {}
+                Err(e) => app.shared.log.info(format!("Güncelleme denetlenemedi: {e}")),
+            }
+            tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+        }
+    });
+}
+
+#[tauri::command]
+async fn check_update(handle: AppHandle) -> Result<Option<UpdateInfo>, String> {
+    let u = find_update(&handle).await.map_err(err)?;
+    Ok(u.map(|u| UpdateInfo { version: u.version, notes: u.body }))
+}
+
+#[tauri::command]
+async fn install_update(app: AppState<'_>, handle: AppHandle) -> Result<(), String> {
+    let u = find_update(&handle).await.map_err(err)?.ok_or("Yeni sürüm bulunamadı")?;
+    app.shared.log.info(format!("v{} indiriliyor…", u.version));
+    let h = handle.clone();
+    let mut got = 0usize;
+    u.download_and_install(
+        move |chunk, total| {
+            got += chunk;
+            if let Some(t) = total.filter(|t| *t > 0) {
+                let _ = h.emit("update-progress", (got as f64 / t as f64 * 100.0).round() as u32);
+            }
+        },
+        || {},
+    )
+    .await
+    .map_err(err)?;
+    // On Windows the installer has already taken over; this covers the rest.
+    handle.restart();
+}
+
 // ───────────────────────── commands ─────────────────────────
 
 #[tauri::command]
@@ -594,6 +655,7 @@ fn set_tray(handle: &AppHandle, s: TrayState) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let cfg_path = app.path().app_config_dir()?.join("config.json");
             migrate_old_config(&cfg_path);
@@ -646,6 +708,7 @@ pub fn run() {
                     let _ = handle.emit("state-changed", ());
                 }
                 spawn_guard(st.clone(), handle.clone());
+                spawn_update_check(st.clone(), handle.clone());
                 let mut tick: u64 = 0;
                 let mut tray = TrayState::Off;
                 set_tray(&handle, tray);
@@ -686,7 +749,9 @@ pub fn run() {
             run_probe,
             launch_discord,
             save_settings,
-            quit_app
+            quit_app,
+            check_update,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
