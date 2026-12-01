@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kulvar — Discord için yerel bağlantı düzenleyici</title>
+  <meta name="description" content="Kulvar, Discord'un bağlanamadığı hatlarda Discord'u açar. Sürücü yok, yönetici izni yok, sadece Discord trafiği." />
+  <meta property="og:title" content="Kulvar" />
+  <meta property="og:description" content="Hattın açık, oyununa bak. Discord için ücretsiz, açık kaynak bağlantı düzenleyici." />
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <style>
+    :root {
+      --bg: #06070b; --card: #0e111a; --card-2: #131725; --line: #1c2132; --line-2: #283049;
+      --text: #e9edf7; --dim: #8b93ab; --mute: #7f89a3;
+      --cyan: #22e3ff; --teal: #1fe0c4; --lime: #b4f03c; --ok: #3ee07f; --warn: #ffb547;
+      --grad: linear-gradient(120deg, #22e3ff 0%, #1fe0c4 50%, #b4f03c 100%);
+      --f-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+      --f-hud: "Bahnschrift", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+      --chamfer: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--f-ui); color: var(--text); line-height: 1.6;
+      background:
+        radial-gradient(900px 500px at 75% -10%, rgba(34, 227, 255, 0.10), transparent 60%),
+        radial-gradient(700px 500px at 0% 100%, rgba(180, 240, 60, 0.05), transparent 60%),
+        var(--bg);
+      min-height: 100vh;
+    }
+    body::before {
+      content: ""; position: fixed; inset: 0; pointer-events: none; z-index: -1;
+      background-image: linear-gradient(rgba(255,255,255,0.02) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.02) 1px, transparent 1px);
+      background-size: 32px 32px;
+      mask-image: radial-gradient(ellipse at 60% 20%, black 15%, transparent 70%);
+    }
+    a { color: inherit; }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+    :focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+
+    header.top { display: flex; align-items: center; justify-content: space-between; padding: 22px 0; }
+    .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; }
+    .brand img { width: 26px; height: 26px; }
+    .brand span { font-family: var(--f-hud); font-weight: 600; font-size: 19px; letter-spacing: 0.14em; }
+    .brand span b { background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; font-weight: 600; }
+    .top nav a { color: var(--dim); text-decoration: none; font-size: 14px; margin-left: 22px; }
+    .top nav a:hover { color: var(--text); }
+
+    .hero { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); gap: 48px; align-items: center; padding: 56px 0 64px; }
+    .eyebrow { font-family: var(--f-hud); font-size: 12px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--teal); }
+    h1 { font-family: var(--f-hud); font-size: clamp(36px, 5.4vw, 58px); line-height: 1.05; letter-spacing: 0.01em; margin: 14px 0 18px; }
+    h1 em { font-style: normal; background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .lead { color: var(--dim); font-size: 18px; max-width: 520px; }
+    .cta { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 20px; margin-top: 30px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 10px; height: 54px; padding: 0 28px;
+      font-family: var(--f-hud); font-weight: 700; font-size: 17px; letter-spacing: 0.04em;
+      text-decoration: none; color: #061013; background: var(--grad); clip-path: var(--chamfer);
+      transition: filter .15s, transform .1s;
+    }
+    .btn:hover { filter: brightness(1.1) saturate(1.1); }
+    .btn:active { transform: translateY(1px); }
+    .btn svg { width: 20px; height: 20px; }
+    .meta { color: var(--mute); font-size: 13.5px; }
+    .meta b { color: var(--dim); font-weight: 600; }
+
+    .visual { position: relative; display: grid; place-items: center; aspect-ratio: 1; max-width: 400px; justify-self: center; width: 100%; }
+    .visual::before { content: ""; position: absolute; inset: 8%; border-radius: 50%; background: radial-gradient(circle, rgba(31, 224, 196, 0.22), transparent 65%); }
+    .ring { position: absolute; inset: 4%; border-radius: 50%; border: 1px solid var(--line-2); }
+    .ring.r2 { inset: 16%; border-style: dashed; border-color: rgba(31, 224, 196, 0.35); animation: spin 40s linear infinite; }
+    .tile {
+      position: relative; width: 46%; aspect-ratio: 1; border-radius: 22%;
+      background: linear-gradient(145deg, #12202a, #07080c); border: 1px solid #2b4450;
+      display: grid; place-items: center; box-shadow: 0 30px 80px rgba(0,0,0,0.55), 0 0 60px rgba(31, 224, 196, 0.15);
+    }
+    .tile img { width: 56%; }
+    .status {
+      position: absolute; bottom: 9%; left: 50%; transform: translateX(-50%);
+      display: flex; align-items: center; gap: 8px; white-space: nowrap;
+      padding: 7px 14px; border-radius: 99px; background: rgba(14, 17, 26, 0.9); border: 1px solid var(--line-2);
+      font-family: var(--f-hud); font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ok);
+    }
+    .status i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    section { padding: 56px 0; border-top: 1px solid var(--line); }
+    h2 { font-family: var(--f-hud); font-size: 28px; letter-spacing: 0.04em; margin-bottom: 8px; }
+    .sub { color: var(--dim); margin-bottom: 32px; max-width: 640px; }
+
+    .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; counter-reset: step; }
+    .step { padding: 22px; border-radius: 14px; border: 1px solid var(--line); background: rgba(14, 17, 26, 0.75); }
+    .step::before {
+      counter-increment: step; content: counter(step);
+      display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; margin-bottom: 14px;
+      font-family: var(--f-hud); font-weight: 700; color: #061013; background: var(--grad);
+    }
+    .step h3 { font-size: 16px; margin-bottom: 6px; }
+    .step p { color: var(--dim); font-size: 14.5px; }
+    .note {
+      margin-top: 18px; padding: 14px 18px; border-radius: 12px; font-size: 14.5px; color: var(--dim);
+      border: 1px solid rgba(255, 181, 71, 0.35); background: rgba(255, 181, 71, 0.06);
+    }
+    .note b { color: var(--warn); }
+
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .feat { padding: 20px; border-radius: 14px; border: 1px solid var(--line); background: rgba(14, 17, 26, 0.6); }
+    .feat svg { width: 22px; height: 22px; color: var(--teal); margin-bottom: 10px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .feat h3 { font-size: 15.5px; margin-bottom: 4px; }
+    .feat p { color: var(--dim); font-size: 14px; }
+
+    details { border: 1px solid var(--line); border-radius: 12px; background: rgba(14, 17, 26, 0.6); margin-bottom: 10px; }
+    summary { cursor: pointer; list-style: none; padding: 16px 20px; font-weight: 600; display: flex; justify-content: space-between; gap: 16px; }
+    summary::-webkit-details-marker { display: none; }
+    summary::after { content: "+"; color: var(--teal); font-family: var(--f-hud); font-size: 20px; line-height: 1; }
+    details[open] summary::after { content: "−"; }
+    details p { padding: 0 20px 18px; color: var(--dim); font-size: 14.5px; }
+
+    footer { padding: 36px 0 48px; border-top: 1px solid var(--line); color: var(--mute); font-size: 13.5px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+    footer a { color: var(--dim); }
+
+    @media (max-width: 820px) {
+      .hero { grid-template-columns: minmax(0, 1fr); padding-top: 24px; gap: 24px; }
+      .visual { max-width: 280px; order: -1; }
+      .steps, .grid { grid-template-columns: minmax(0, 1fr); }
+      .top nav a:not(:last-child) { display: none; }
+    }
+    @media (prefers-reduced-motion: reduce) { .ring.r2 { animation: none; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="top">
+      <a class="brand" href="./"><img src="logo-mark.svg" alt="" /><span>KUL<b>VAR</b></span></a>
+      <nav>
+        <a href="#kurulum">Kurulum</a>
+        <a href="#sss">Sorular</a>
+        <a href="https://github.com/OnurDoganCSE/Kulvar">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <div class="hero">
+        <div>
+          <span class="eyebrow">Discord için · Windows</span>
+          <h1>Hattın açık,<br /><em>oyununa bak.</em></h1>
+          <p class="lead">Kulvar, Discord'un bağlanamadığı hatlarda Discord'u açar. Kurarsın, gerisini kendisi halleder: hattın için en uygun yöntemi bulur, Discord'u bağlar, güncel tutar.</p>
+          <div class="cta">
+            <a class="btn" id="dl" href="https://github.com/OnurDoganCSE/Kulvar/releases/latest/download/Kulvar-setup.exe">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+              Kulvar'ı indir
+            </a>
+            <span class="meta"><b id="ver">En yeni sürüm</b> · Windows 10 / 11 · ~4 MB · ücretsiz</span>
+          </div>
+        </div>
+        <div class="visual" aria-hidden="true">
+          <div class="ring"></div>
+          <div class="ring r2"></div>
+          <div class="tile"><img src="logo-mark.svg" alt="" /></div>
+          <div class="status"><i></i>Hat açık</div>
+        </div>
+      </div>
+
+      <section id="kurulum">
+        <h2>Kurulum</h2>
+        <p class="sub">Yönetici izni istemez, bir dakika sürmez.</p>
+        <div class="steps">
+          <div class="step">
+            <h3>İndir ve kur</h3>
+            <p>Kurulum dosyasını çalıştır. Kulvar sadece senin kullanıcı hesabına kurulur.</p>
+          </div>
+          <div class="step">
+            <h3>Bekle, kendisi bulsun</h3>
+            <p>İlk açılışta 10–20 saniye boyunca senin hattın için en uygun yöntemi arar ve otomatik bağlanır.</p>
+          </div>
+          <div class="step">
+            <h3>Discord'u aç</h3>
+            <p>Discord'u istediğin yerden aç. Kulvar onu yakalar ve korumalı olarak başlatır.</p>
+          </div>
+        </div>
+        <p class="note"><b>Windows uyarı verirse:</b> "Windows bilgisayarınızı korudu" penceresinde <b>Ek bilgi</b> → <b>Yine de çalıştır</b>'a bas. Kulvar yeni bir program olduğu için Windows henüz tanımıyor.</p>
+      </section>
+
+      <section>
+        <h2>Neden Kulvar?</h2>
+        <p class="sub">Ayar yok, deneme yanılma yok. Sadece Discord'a dokunur; geri kalan her şey olduğu gibi kalır.</p>
+        <div class="grid">
+          <div class="feat">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            <h3>Kendisi bulur</h3>
+            <p>Hattını tarar, çalışan en hafif yöntemi seçer. Ağ değişirse yeniden kontrol eder.</p>
+          </div>
+          <div class="feat">
+            <svg viewBox="0 0 24 24"><path d="M22 3H2l8 9.46V19l4 2v-8.54z"/></svg>
+            <h3>Sadece Discord</h3>
+            <p>Diğer sitelere ve oyunlara dokunmaz. İnternet hızın aynı kalır.</p>
+          </div>
+          <div class="feat">
+            <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 1v4M15 1v4M9 19v4M15 19v4M1 9h4M1 15h4M19 9h4M19 15h4"/></svg>
+            <h3>Sürücü yok</h3>
+            <p>Çekirdek sürücüsü yüklemez, başka programların içine girmez, sertifika kurmaz.</p>
+          </div>
+          <div class="feat">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+            <h3>Yönetici izni yok</h3>
+            <p>Sıradan bir kullanıcı programı gibi çalışır, sistem ayarlarını değiştirmez.</p>
+          </div>
+          <div class="feat">
+            <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>
+            <h3>Kendini günceller</h3>
+            <p>Yeni sürüm çıkınca haber verir; tek tıkla güncellenir, maç ortasında kendiliğinden kurulmaz.</p>
+          </div>
+          <div class="feat">
+            <svg viewBox="0 0 24 24"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></svg>
+            <h3>Açık kaynak</h3>
+            <p>Kodun tamamı GitHub'da. İçinde ne olduğunu isteyen herkes görebilir.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="sss">
+        <h2>Sık sorulanlar</h2>
+        <p class="sub">Aklına takılan başka bir şey varsa GitHub'da sorabilirsin.</p>
+        <details>
+          <summary>Nasıl çalışıyor?</summary>
+          <p>Kulvar bilgisayarında sadece kendi içinde (127.0.0.1) çalışan küçük bir aracı açar ve Discord'u onun üzerinden başlatır. Discord'un bağlantı açılışını, hattaki filtrenin tanıyamayacağı şekilde parçalara bölerek gönderir. Başka hiçbir programın trafiğine dokunmaz.</p>
+        </details>
+        <details>
+          <summary>Oyunlarda ve anti-cheat sistemlerinde sorun çıkarır mı?</summary>
+          <p>Kulvar oyunlara hiç dokunmaz: sürücü yüklemez, başka programların içine girmez, sadece Discord'un kendi bağlantısıyla ilgilenir. Sesli sohbet de Kulvar'dan geçmez, doğrudan gider.</p>
+        </details>
+        <details>
+          <summary>Bu bir VPN mi? İnternetimi yavaşlatır mı?</summary>
+          <p>Hayır. Trafiğin başka bir ülkeye ya da sunucuya gitmez; her şey kendi bilgisayarında olur. Discord dışındaki hiçbir bağlantıya dokunmadığı için internet hızın değişmez.</p>
+        </details>
+        <details>
+          <summary>Discord'u kısayoldan açınca ne olur?</summary>
+          <p>Kulvar bunu fark eder ve Discord'u birkaç saniye içinde korumalı olarak yeniden açar. Ekranda Discord bir kez kapanıp açılıyor gibi görünür.</p>
+        </details>
+        <details>
+          <summary>Nasıl kaldırırım?</summary>
+          <p>Windows Ayarlar → Uygulamalar'dan Kulvar'ı kaldır. Kaldırılırken Discord'a eklediği tek ayarı ve başlangıç kaydını da temizler.</p>
+        </details>
+        <details>
+          <summary>GoodbyeDPI ile birlikte kullanabilir miyim?</summary>
+          <p>Önerilmez; ikisi aynı işi yaptığı için birlikte çalışınca bağlantı bozulabilir. Kulvar GoodbyeDPI'ı açık görürse seni uyarır.</p>
+        </details>
+      </section>
+    </main>
+
+    <footer>
+      <span>Kulvar bağımsız, açık kaynak bir projedir; Discord Inc. ile bağlantılı değildir.</span>
+      <span><a href="https://github.com/OnurDoganCSE/Kulvar">Kaynak kod</a> · <a href="https://github.com/OnurDoganCSE/Kulvar/releases">Tüm sürümler</a></span>
+    </footer>
+  </div>
+
+  <script>
+    // Shows the current version next to the button; the link works without it.
+    fetch("https://api.github.com/repos/OnurDoganCSE/Kulvar/releases/latest")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => {
+        if (!r || !r.tag_name) return;
+        const a = (r.assets || []).find((x) => x.name === "Kulvar-setup.exe");
+        document.getElementById("ver").textContent = r.tag_name;
+        if (a) document.querySelector(".meta").lastChild.textContent =
+          ` · Windows 10 / 11 · ${(a.size / 1048576).toFixed(1)} MB · ücretsiz`;
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>

@@ -72,3 +72,13 @@ jobs:
             Dosya imzasız olduğu için Windows SmartScreen uyarı verebilir: "Ek bilgi" → "Yine de çalıştır".
           releaseDraft: false
           prerelease: false
+      # Same installer under a fixed name, so the download page can always link
+      # .../releases/latest/download/Kulvar-setup.exe
+      - name: Stable download name
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          V: ${{ needs.check.outputs.version }}
+        run: |
+          cp "src-tauri/target/release/bundle/nsis/Kulvar_${V}_x64-setup.exe" Kulvar-setup.exe
+          gh release upload "v${V}" Kulvar-setup.exe --clobber
