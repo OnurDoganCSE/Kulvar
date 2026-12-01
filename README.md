@@ -2,6 +2,12 @@
 
 Discord için yerel bağlantı düzenleyici: Türkiye'deki DPI engeline rağmen Discord'un açılmasını sağlar. Çekirdek sürücüsü yüklemez, başka programların içine girmez ve yönetici izni istemez.
 
+## İndir
+
+**[Kulvar'ı indir (Windows 10 / 11)](https://github.com/OnurDoganCSE/Kulvar/releases/latest/download/Kulvar-setup.exe)** · [İndirme sayfası](https://onurdogancse.github.io/Kulvar/) · [Tüm sürümler](https://github.com/OnurDoganCSE/Kulvar/releases)
+
+Kurulum dosyasını çalıştır; Kulvar ilk açılışta hattın için en uygun yöntemi kendisi bulur ve Discord'u korumalı olarak açar. Windows "bilgisayarınızı korudu" uyarısı verirse **Ek bilgi → Yine de çalıştır**. Kulvar yeni sürümleri kendisi bulur ve günceller.
+
 ## Nasıl çalışır
 
 1. Bilgisayarında yalnızca `127.0.0.1` adresini dinleyen bir SOCKS5 / HTTP CONNECT proxy açar.
