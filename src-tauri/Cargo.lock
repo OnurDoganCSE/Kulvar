@@ -2199,7 +2199,7 @@ dependencies = [
 
 [[package]]
 name = "kulvar"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "reqwest",

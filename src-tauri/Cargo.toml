@@ -1,6 +1,6 @@
 [package]
 name = "kulvar"
-version = "0.1.2"
+version = "0.1.3"
 description = "Kulvar - Discord icin yerel baglanti duzenleyici"
 authors = ["Kulvar"]
 default-run = "kulvar"
